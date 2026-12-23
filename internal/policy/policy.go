@@ -27,6 +27,7 @@ type Policy struct {
 	maxBodyBytes int64
 	rules        []rule
 	exceptions   []exception
+	endpoints    []endpoint
 }
 
 type rule struct {
@@ -64,6 +65,7 @@ type config struct {
 	// Rules are added to the built-in ones.
 	Rules      []ruleConfig      `json:"rules"`
 	Exceptions []exceptionConfig `json:"exceptions"`
+	Endpoints  []endpointConfig  `json:"endpoints"`
 }
 
 type ruleConfig struct {
@@ -114,6 +116,13 @@ func Parse(data []byte) (*Policy, error) {
 			return nil, fmt.Errorf("exception %d (%q): %w", i+1, exceptionCfg.Path, err)
 		}
 		p.exceptions = append(p.exceptions, e)
+	}
+	for i, endpointCfg := range cfg.Endpoints {
+		e, err := newEndpoint(endpointCfg)
+		if err != nil {
+			return nil, fmt.Errorf("endpoint %d (%q): %w", i+1, endpointCfg.ID, err)
+		}
+		p.endpoints = append(p.endpoints, e)
 	}
 	return p, nil
 }

@@ -22,6 +22,8 @@ type violation struct {
 	status  int // Status of the response to the client.
 	reason  string
 	verdict policy.Verdict // Empty unless rules are the reason.
+	// endpointIDs has the restricted endpoints that are the reason, if any.
+	endpointIDs []string
 }
 
 // logAttributes describes the violation without the query, header fields, or body of r,
@@ -30,6 +32,9 @@ func (v violation) logAttributes(r *http.Request) []any {
 	attributes := []any{"status", v.status, "reason", v.reason}
 	if len(v.verdict.RuleIDs) > 0 {
 		attributes = append(attributes, "rules", strings.Join(v.verdict.RuleIDs, ","), "score", v.verdict.Score)
+	}
+	if len(v.endpointIDs) > 0 {
+		attributes = append(attributes, "endpoints", strings.Join(v.endpointIDs, ","))
 	}
 	return append(attributes, "client", r.RemoteAddr, "method", r.Method, "path", r.URL.Path)
 }
@@ -58,6 +63,9 @@ func (p *Proxy) inspectRequest(r *http.Request) ([]violation, error) {
 	}
 	if verdict := p.policy.Evaluate(r.URL, inspect.Texts(r, body)); verdict.IsAttack {
 		violations = append(violations, violation{status: http.StatusForbidden, reason: "attack", verdict: verdict})
+	}
+	if ids := p.policy.ViolatedEndpoints(r, body); len(ids) > 0 {
+		violations = append(violations, violation{status: http.StatusForbidden, reason: "value not allowed", endpointIDs: ids})
 	}
 	return violations, nil
 }

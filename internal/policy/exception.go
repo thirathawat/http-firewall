@@ -7,6 +7,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -23,11 +24,8 @@ type exceptionConfig struct {
 }
 
 func newException(cfg exceptionConfig, rules []rule) (exception, error) {
-	if !strings.HasPrefix(cfg.Path, "/") {
-		return exception{}, errors.New("path must start with a slash")
-	}
-	if !isPlainPath(cfg.Path) {
-		return exception{}, errors.New("path must be one that every application reads in the same way, without escapes or dot segments")
+	if err := checkConfigPath(cfg.Path); err != nil {
+		return exception{}, err
 	}
 	if len(cfg.RuleIDs) == 0 {
 		return exception{}, errors.New("rules is missing")
@@ -45,9 +43,7 @@ func (e exception) appliesTo(target *url.URL) bool {
 	if e.path == "/" {
 		return true
 	}
-	// An application might not read an encoded slash as the end of a segment.
-	hasEncodedSlash := strings.Contains(strings.ToUpper(target.RawPath), "%2F")
-	if hasEncodedSlash || !isPlainPath(target.Path) {
+	if !isPlainTarget(target) {
 		return false
 	}
 	if strings.HasSuffix(e.path, "/") {
@@ -56,9 +52,36 @@ func (e exception) appliesTo(target *url.URL) bool {
 	return target.Path == e.path
 }
 
+// checkConfigPath returns an error unless p, a path from the config, starts with a slash
+// and is plain.
+func checkConfigPath(p string) error {
+	if !strings.HasPrefix(p, "/") {
+		return errors.New("path must start with a slash")
+	}
+	if !isPlainPath(p) {
+		return errors.New("path must be one that every application reads in the same way, without escapes or dot segments")
+	}
+	return nil
+}
+
+// isPlainTarget reports whether every application reads the path of target in the same
+// way.
+func isPlainTarget(target *url.URL) bool {
+	// An application might not read an encoded slash as the end of a segment.
+	return isPlainPath(target.Path) && !strings.Contains(strings.ToUpper(target.RawPath), "%2F")
+}
+
 // isPlainPath reports whether every application reads p in the same way. An attacker
 // could otherwise use an exception for one path, and reach another one.
 func isPlainPath(p string) bool {
-	hasSpecial := strings.ContainsFunc(p, func(r rune) bool { return r < ' ' || strings.ContainsRune(`%\;`, r) })
-	return !hasSpecial && utf8.ValidString(p) && strings.TrimSuffix(p, "/") == strings.TrimSuffix(path.Clean(p), "/")
+	hasSpecial := strings.ContainsFunc(p, func(r rune) bool { return unicode.IsControl(r) || strings.ContainsRune(`%\;?#`, r) })
+	if hasSpecial || !utf8.ValidString(p) {
+		return false
+	}
+	for segment := range strings.SplitSeq(p, "/") {
+		if segment != strings.TrimSpace(segment) {
+			return false
+		}
+	}
+	return strings.TrimSuffix(p, "/") == strings.TrimSuffix(path.Clean(p), "/")
 }

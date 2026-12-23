@@ -69,7 +69,7 @@ func decodeInSteps(text, plus string) []string {
 		add(steps...)
 		for range maxPercentDecodings {
 			for i, step := range steps {
-				steps[i] = clean(decodePercent(replacePlus(step)))
+				steps[i] = clean(DecodePercent(replacePlus(step)))
 			}
 			steps = append(steps, clean(decodeJSONEscapes(steps[0])))
 			add(steps...)
@@ -84,7 +84,8 @@ func decodeInSteps(text, plus string) []string {
 
 func removeNUL(text string) string { return strings.ReplaceAll(text, "\x00", "") }
 
-func decodePercent(text string) string { return replaceEscapes(text, "%", decodeByte) }
+// DecodePercent decodes percent-encoded bytes once. It skips invalid escapes.
+func DecodePercent(text string) string { return replaceEscapes(text, "%", decodeByte) }
 
 // decodePercentUnicode decodes percent-encoded bytes, and also characters such as %u003c,
 // which only ASP.NET and few others accept.

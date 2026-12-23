@@ -117,6 +117,30 @@ func TestForwardsHarmlessRequests(t *testing.T) {
 	}
 }
 
+func TestBlocksRestrictedValue(t *testing.T) {
+	const config = `{"max_body_bytes": 30, "endpoints": [
+		{"id": "signup-role", "method": "POST", "path": "/users", "field": "role", "allowed_values": ["guest"]}
+	]}`
+	var log strings.Builder
+	origin := startServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	addr := serve(t, newConfiguredProxy(t, origin.URL, config, Block, &log))
+	const jsonType = "Content-Type: application/json\r\n"
+
+	if resp, _ := exchange(t, addr, post("/users", jsonType, `{"role": "guest"}`)); resp.StatusCode != http.StatusOK {
+		t.Errorf("status for an allowed value = %d, want 200", resp.StatusCode)
+	}
+	if resp, _ := exchange(t, addr, post("/users", "", "")); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("status without a body = %d, want 403", resp.StatusCode)
+	}
+	log.Reset()
+	if resp, _ := exchange(t, addr, post("/users", jsonType, `{"role": "admin"}`)); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("status for another value = %d, want 403", resp.StatusCode)
+	}
+	if got := log.String(); !strings.Contains(got, `reason="value not allowed" endpoints=signup-role `) || strings.Contains(got, "admin") {
+		t.Errorf("log = %q, want the endpoint without the value", got)
+	}
+}
+
 func TestExceptionNeedsUnambiguousPath(t *testing.T) {
 	const config = `{
 		"rules": [{"id": "bandit", "pattern": "<bandit", "score": 5}],
