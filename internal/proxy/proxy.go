@@ -1,41 +1,63 @@
-// Package proxy forwards HTTP requests to the application that the firewall protects.
+// Package proxy forwards HTTP requests to the application that the firewall protects, and
+// refuses those that its policy doesn't allow.
 package proxy
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/thirathawat/http-firewall/internal/policy"
 )
 
 const (
 	dialTimeout           = 10 * time.Second
 	responseHeaderTimeout = 60 * time.Second
+	bodyIdleTimeout       = 60 * time.Second
 	originIdleTimeout     = 90 * time.Second
 	maxIdleOriginConns    = 100
+	maxDiscardedBytes     = 64 << 20
 )
 
 // errConnect means that the origin can't be reached, so it didn't get the request.
 var errConnect = errors.New("connect to origin")
+
+// Mode decides what happens to a request that the policy doesn't allow.
+type Mode int
+
+const (
+	// Block refuses the request.
+	Block Mode = iota
+	// LogOnly forwards the request, and logs that [Block] would refuse it.
+	LogOnly
+)
 
 // Proxy is an [http.Handler] that forwards requests to one origin.
 type Proxy struct {
 	dialer    *net.Dialer
 	transport *http.Transport
 	forwarder *httputil.ReverseProxy
+	policy    *policy.Policy
+	mode      Mode
 	logger    *slog.Logger
+	// bodyIdleTimeout is how long a client can pause while it sends a body.
+	bodyIdleTimeout time.Duration
 }
 
 // New returns a proxy for the application at origin, a URL with only a scheme and a host.
-func New(origin *url.URL, logger *slog.Logger) *Proxy {
+func New(origin *url.URL, rules *policy.Policy, mode Mode, logger *slog.Logger) *Proxy {
 	dialer := &net.Dialer{Timeout: dialTimeout}
 	p := &Proxy{
 		dialer: dialer,
@@ -47,7 +69,10 @@ func New(origin *url.URL, logger *slog.Logger) *Proxy {
 			MaxIdleConnsPerHost:   maxIdleOriginConns,
 			DisableCompression:    true,
 		},
-		logger: logger,
+		policy:          rules,
+		mode:            mode,
+		logger:          logger,
+		bodyIdleTimeout: bodyIdleTimeout,
 	}
 	p.forwarder = &httputil.ReverseProxy{
 		Rewrite:      func(r *httputil.ProxyRequest) { rewrite(r, origin) },
@@ -61,31 +86,78 @@ func New(origin *url.URL, logger *slog.Logger) *Proxy {
 // ServeHTTP implements [http.Handler].
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
-		writeError(w, http.StatusMethodNotAllowed)
+		p.refuse(w, r, violation{status: http.StatusMethodNotAllowed, reason: "unsupported method"})
 		return
 	}
 	// A target such as "http:path" has no path to inspect.
 	if r.URL.Opaque != "" {
-		writeError(w, http.StatusBadRequest)
+		p.refuse(w, r, violation{status: http.StatusBadRequest, reason: "target without a path"})
 		return
 	}
+
+	forwarded := r.Clone(r.Context())
 	// Other protocols, such as h2c, would carry requests that the firewall can't see.
 	if upgrade := r.Header["Upgrade"]; len(upgrade) != 1 || !strings.EqualFold(upgrade[0], "websocket") {
-		r = r.Clone(r.Context())
-		r.Header.Del("Upgrade")
+		forwarded.Header.Del("Upgrade")
 	}
-	p.forwarder.ServeHTTP(typePreserver{w}, r)
+	if r.ContentLength != 0 {
+		forwarded.Body = &timedBody{ReadCloser: r.Body, conn: http.NewResponseController(w), idleTimeout: p.bodyIdleTimeout}
+	}
+
+	violations, err := p.inspectRequest(forwarded)
+	if err != nil {
+		p.refuse(w, r, describeBodyError(err))
+		return
+	}
+	if p.mode == Block && len(violations) > 0 {
+		p.refuse(w, r, violations...)
+		return
+	}
+	for _, v := range violations {
+		p.logger.Warn("would block request", v.logAttributes(r)...)
+	}
+	p.forwarder.ServeHTTP(typePreserver{w}, forwarded)
+}
+
+// refuse answers a request with the status of the first of its violations, of which there
+// must be at least one, and logs all of them. Only the log has the reasons, because they
+// would help an attacker.
+func (p *Proxy) refuse(w http.ResponseWriter, r *http.Request, violations ...violation) {
+	requestID := rand.Text()
+	logger := p.logger.With("request_id", requestID)
+	for _, v := range violations {
+		logger.Warn("block request", v.logAttributes(r)...)
+	}
+	// Otherwise, the server would wait for the rest of the body before it answers.
+	w.Header().Set("Connection", "close")
+	writeError(w, violations[0].status, requestID)
+
+	// Many clients read the answer only after they sent the whole body, and would lose it if
+	// the connection closed before that.
+	conn := http.NewResponseController(w)
+	if err := errors.Join(conn.Flush(), conn.SetReadDeadline(time.Now().Add(p.bodyIdleTimeout))); err != nil {
+		return // The client left.
+	}
+	if _, err := io.CopyN(io.Discard, r.Body, maxDiscardedBytes); err != nil {
+		return // The body is over, or the client left.
+	}
 }
 
 // handleForwardError answers a request whose response from the origin didn't arrive.
 func (p *Proxy) handleForwardError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(r.Context().Err(), context.Canceled) {
-		// The client might still read, and must not take an empty response for a success.
+		// The client left, or paused for too long while the proxy forwarded its body. It might
+		// still read, and must not take an empty response for a success.
 		panic(http.ErrAbortHandler)
 	}
+	if errors.Is(err, errReadBody) {
+		p.refuse(w, r, describeBodyError(err))
+		return
+	}
+	requestID := rand.Text()
 	status, reason := describeForwardError(err)
-	p.logger.Error("forward request", "method", r.Method, "path", r.URL.Path, "error", reason)
-	writeError(w, status)
+	p.logger.Error("forward request", "request_id", requestID, "method", r.Method, "path", r.URL.Path, "error", reason)
+	writeError(w, status, requestID)
 }
 
 // describeForwardError returns the status for the client and the reason for the log.
@@ -121,14 +193,19 @@ func rewrite(r *httputil.ProxyRequest, origin *url.URL) {
 	r.Out.URL.RawPath = escapeInvalidBytes(r.In.URL.RawPath)
 	r.Out.URL.RawQuery = r.In.URL.RawQuery // ReverseProxy removes parameters that it can't parse.
 	r.Out.Trailer = nil
-	// Some applications, such as those that use WSGI, read underscores like hyphens.
 	for name := range r.Out.Header {
-		switch http.CanonicalHeaderKey(strings.ReplaceAll(name, "_", "-")) {
+		switch hyphenate(name) {
 		case "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto":
 			delete(r.Out.Header, name)
 		}
 	}
 	r.SetXForwarded()
+}
+
+// hyphenate returns the canonical name of a header field with hyphens for underscores.
+// Some applications, such as those that use WSGI, don't distinguish them.
+func hyphenate(name string) string {
+	return http.CanonicalHeaderKey(strings.ReplaceAll(name, "_", "-"))
 }
 
 // escapeInvalidBytes percent-encodes the bytes of rawPath that a URL doesn't allow. If
@@ -176,6 +253,17 @@ func wrapConnectError(dial dialFunc) dialFunc {
 	}
 }
 
-func writeError(w http.ResponseWriter, status int) {
-	http.Error(w, http.StatusText(status), status)
+// writeError sends an error of the firewall. The ID lets the operator find it in the log.
+// Unlike [http.Error], it sends the length, so that the answer is complete before refuse
+// reads the rest of the body.
+func writeError(w http.ResponseWriter, status int, requestID string) {
+	message := http.StatusText(status) + "\nRequest ID: " + requestID + "\n"
+	header := w.Header()
+	header.Set("Content-Type", "text/plain; charset=utf-8")
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("Content-Length", strconv.Itoa(len(message)))
+	w.WriteHeader(status)
+	if _, err := io.WriteString(w, message); err != nil {
+		panic(http.ErrAbortHandler) // The client left.
+	}
 }

@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/thirathawat/http-firewall/internal/policy"
 )
 
 const (
@@ -20,14 +22,25 @@ const (
 	getRequest  = "GET / HTTP/1.1\r\nHost: shop.example\r\n\r\n"
 )
 
-// newProxy returns a proxy for the application at originURL that logs nothing.
+// newProxy returns a proxy for the application at originURL. It has the default
+// policy, and logs nothing.
 func newProxy(t *testing.T, originURL string) *Proxy {
 	t.Helper()
-	u, err := url.Parse(originURL)
+	return newConfiguredProxy(t, originURL, `{}`, Block, io.Discard)
+}
+
+// newConfiguredProxy returns a proxy with a policy from config, which writes its log to log.
+func newConfiguredProxy(t *testing.T, originURL, config string, mode Mode, log io.Writer) *Proxy {
+	t.Helper()
+	origin, err := url.Parse(originURL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return New(u, slog.New(slog.DiscardHandler))
+	rules, err := policy.Parse([]byte(config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(origin, rules, mode, slog.New(slog.NewTextHandler(log, nil)))
 }
 
 func startServer(t *testing.T, handler http.Handler) *httptest.Server {
@@ -97,7 +110,7 @@ func dial(t *testing.T, addr string) net.Conn {
 func send(t *testing.T, w io.Writer, text string) {
 	t.Helper()
 	if _, err := io.WriteString(w, text); err != nil {
-		t.Errorf("send %q: %v", text, err)
+		t.Errorf("send %.80q: %v", text, err)
 	}
 }
 
@@ -366,14 +379,11 @@ func TestLogHasNoContent(t *testing.T) {
 		{"malformed trailer", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nSet-Cookie " + secret + "\r\n\r\n", http.StatusOK},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			origin, err := url.Parse(startRawOrigin(t, tt.response))
-			if err != nil {
-				t.Fatal(err)
-			}
 			var log strings.Builder
+			p := newConfiguredProxy(t, startRawOrigin(t, tt.response), `{}`, Block, &log)
 			w := httptest.NewRecorder()
 
-			New(origin, slog.New(slog.NewTextHandler(&log, nil))).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+			p.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
 
 			if w.Code != tt.wantStatus || log.Len() == 0 || strings.Contains(log.String(), secret) {
 				t.Errorf("status = %d, log = %q, want %d and a log without %q", w.Code, log.String(), tt.wantStatus, secret)

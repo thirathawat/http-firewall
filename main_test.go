@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -299,5 +300,62 @@ func TestHelpPrintsUsage(t *testing.T) {
 	_, err := parseOptions([]string{"-h"}, &output)
 	if !errors.Is(err, flag.ErrHelp) || !strings.Contains(output.String(), "-origin") {
 		t.Errorf("parseOptions(-h) = %v, output %q, want the usage", err, output.String())
+	}
+}
+
+func writeConfig(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestAppliesConfig(t *testing.T) {
+	config := writeConfig(t, `{"rules": [{"id": "secret-door", "pattern": "open sesame", "score": 5}]}`)
+	for _, tt := range []struct {
+		name       string
+		arguments  []string
+		wantStatus int
+		wantLog    string
+	}{
+		{"block", nil, http.StatusForbidden, `msg="block request"`},
+		{"log only", []string{"-log-only"}, http.StatusOK, `msg="would block request"`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			origin := startOrigin(t, func(http.ResponseWriter, *http.Request) {})
+			p := startProcess(t, append(tt.arguments, "-origin", origin, "-config", config)...)
+			client := http.Client{Timeout: testTimeout}
+
+			resp, err := client.Get(p.url + "/?q=Open+Sesame")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := resp.Body.Close(); err != nil {
+				t.Error(err)
+			}
+
+			if resp.StatusCode != tt.wantStatus {
+				t.Errorf("status = %d, want %d", resp.StatusCode, tt.wantStatus)
+			}
+			if line, err := p.log.ReadString('\n'); !strings.Contains(line, tt.wantLog) || !strings.Contains(line, "rules=secret-door") || err != nil {
+				t.Errorf("log line = %q, %v, want %s and the rule", line, err, tt.wantLog)
+			}
+		})
+	}
+}
+
+func TestStopsOnInvalidConfig(t *testing.T) {
+	for _, tt := range []struct{ name, path, wantError string }{
+		{"mistyped field", writeConfig(t, `{"treshold": 5}`), "treshold"},
+		{"missing file", filepath.Join(t.TempDir(), "none.json"), "none.json"},
+	} {
+		output, err := firewallCommand("-origin", "http://127.0.0.1", "-listen", "127.0.0.1:0", "-config", tt.path).CombinedOutput()
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(output), tt.wantError) {
+			t.Errorf("%s: exit = %v, output %q, want exit status 1 and %q", tt.name, err, output, tt.wantError)
+		}
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/thirathawat/http-firewall/internal/policy"
 	"github.com/thirathawat/http-firewall/internal/proxy"
 )
 
@@ -29,8 +30,10 @@ const (
 )
 
 type options struct {
-	origin *url.URL
-	listen string
+	origin     *url.URL
+	listen     string
+	configPath string // Empty for the default policy.
+	mode       proxy.Mode
 }
 
 func main() {
@@ -63,6 +66,8 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	flags.SetOutput(io.Discard)
 	origin := flags.String("origin", "", "forward requests to the application at this `URL` (required)")
 	flags.StringVar(&opts.listen, "listen", "127.0.0.1:8080", "accept clients on this `host:port`")
+	flags.StringVar(&opts.configPath, "config", "", "read rules and limits from this JSON `file`")
+	logOnly := flags.Bool("log-only", false, "log what the firewall would block, and let it through")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			flags.SetOutput(output)
@@ -72,6 +77,9 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	}
 	if flags.NArg() > 0 {
 		return options{}, fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if *logOnly {
+		opts.mode = proxy.LogOnly
 	}
 	var err error
 	if opts.origin, err = parseOrigin(*origin); err != nil {
@@ -95,19 +103,39 @@ func parseOrigin(rawURL string) (*url.URL, error) {
 
 // run protects the application until ctx is canceled or the server fails.
 func run(ctx context.Context, opts options, logger *slog.Logger) error {
+	rules, err := loadPolicy(opts.configPath)
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", opts.listen)
 	if err != nil {
 		return err
 	}
 	logger.Info("accept clients", "origin", opts.origin.String(), "address", listener.Addr().String())
 	srv := &http.Server{
-		Handler:           proxy.New(opts.origin, logger),
+		Handler:           proxy.New(opts.origin, rules, opts.mode, logger),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 		MaxHeaderBytes:    maxHeaderBytes,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelWarn),
 	}
 	return serve(ctx, srv, listener, logger)
+}
+
+// loadPolicy reads the config at path. An empty path stands for a config without fields.
+func loadPolicy(path string) (*policy.Policy, error) {
+	if path == "" {
+		return policy.Parse([]byte("{}"))
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	rules, err := policy.Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("read config %s: %w", path, err)
+	}
+	return rules, nil
 }
 
 // serve answers clients until ctx is canceled, and then gives running requests time to finish.

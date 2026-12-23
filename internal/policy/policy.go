@@ -12,13 +12,18 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// defaultThreshold is equal to the score of one critical rule in the OWASP Core Rule Set.
-const defaultThreshold = 5
+const (
+	// defaultThreshold is equal to the score of one critical rule in the OWASP Core Rule Set.
+	defaultThreshold    = 5
+	defaultMaxBodyBytes = 1 << 20 // The default of nginx.
+	highestMaxBodyBytes = 1 << 30
+)
 
 // Policy is a set of rules. It's safe for concurrent use.
 type Policy struct {
-	threshold int
-	rules     []rule
+	threshold    int
+	maxBodyBytes int64
+	rules        []rule
 }
 
 type rule struct {
@@ -39,8 +44,9 @@ type Verdict struct {
 
 // config is the content of a config file.
 type config struct {
-	Threshold int          `json:"threshold"`
-	Rules     []ruleConfig `json:"rules"`
+	Threshold    int          `json:"threshold"`
+	MaxBodyBytes int64        `json:"max_body_bytes"`
+	Rules        []ruleConfig `json:"rules"`
 }
 
 type ruleConfig struct {
@@ -52,14 +58,17 @@ type ruleConfig struct {
 // Parse reads a config in JSON format. It refuses unknown and repeated fields, because a
 // mistyped name would otherwise turn off protection without notice.
 func Parse(data []byte) (*Policy, error) {
-	cfg := config{Threshold: defaultThreshold}
+	cfg := config{Threshold: defaultThreshold, MaxBodyBytes: defaultMaxBodyBytes}
 	if err := json.Unmarshal(data, &cfg, json.RejectUnknownMembers(true)); err != nil {
 		return nil, err
 	}
 	if cfg.Threshold <= 0 {
 		return nil, errors.New("threshold must be greater than 0")
 	}
-	p := &Policy{threshold: cfg.Threshold}
+	if cfg.MaxBodyBytes <= 0 || cfg.MaxBodyBytes > highestMaxBodyBytes {
+		return nil, fmt.Errorf("max_body_bytes must be from 1 to %d", highestMaxBodyBytes)
+	}
+	p := &Policy{threshold: cfg.Threshold, maxBodyBytes: cfg.MaxBodyBytes}
 	seen := make(map[string]bool)
 	unusedScore := math.MaxInt // What the sum of all scores can still grow by.
 	for i, ruleCfg := range cfg.Rules {
@@ -79,6 +88,9 @@ func Parse(data []byte) (*Policy, error) {
 	}
 	return p, nil
 }
+
+// MaxBodyBytes returns the size of the largest request body that the firewall accepts.
+func (p *Policy) MaxBodyBytes() int64 { return p.maxBodyBytes }
 
 // Evaluate returns the verdict on a request that contains texts.
 func (p *Policy) Evaluate(texts []string) Verdict {

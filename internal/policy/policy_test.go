@@ -90,6 +90,8 @@ func TestParseRefusesInvalidConfig(t *testing.T) {
 		"unknown field in a rule":         `{"rules": [{"id": "a", "pattern": "a", "score": 1, "weight": 2}]}`,
 		"threshold of zero":               `{"threshold": 0}`,
 		"negative threshold":              `{"threshold": -1}`,
+		"body limit of zero":              `{"max_body_bytes": 0}`,
+		"body limit over 1 GiB":           `{"max_body_bytes": 1073741825}`,
 		"rule without an ID":              `{"rules": [{"pattern": "a", "score": 1}]}`,
 		"rule without a pattern":          `{"rules": [{"id": "a", "score": 1}]}`,
 		"rule without a score":            `{"rules": [{"id": "a", "pattern": "a"}]}`,
@@ -101,6 +103,20 @@ func TestParseRefusesInvalidConfig(t *testing.T) {
 	} {
 		if _, err := Parse([]byte(config)); err == nil {
 			t.Errorf("%s: Parse(%s) succeeded, want an error", name, config)
+		}
+	}
+}
+
+func TestMaxBodyBytes(t *testing.T) {
+	for _, tt := range []struct {
+		config string
+		want   int64
+	}{
+		{`{}`, 1 << 20},
+		{`{"max_body_bytes": 10}`, 10},
+	} {
+		if got := parse(t, tt.config).MaxBodyBytes(); got != tt.want {
+			t.Errorf("MaxBodyBytes of %s = %d, want %d", tt.config, got, tt.want)
 		}
 	}
 }
