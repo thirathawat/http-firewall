@@ -117,6 +117,25 @@ func TestForwardsHarmlessRequests(t *testing.T) {
 	}
 }
 
+func TestExceptionNeedsUnambiguousPath(t *testing.T) {
+	const config = `{
+		"rules": [{"id": "bandit", "pattern": "<bandit", "score": 5}],
+		"exceptions": [{"path": "/tree/", "rules": ["bandit"]}]
+	}`
+	origin := startServer(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	addr := serve(t, newConfiguredProxy(t, origin.URL, config, Block, io.Discard))
+	for target, want := range map[string]int{
+		"/tree/a%20b": http.StatusOK,
+		"/other":      http.StatusForbidden,
+		// An application might read this as one name at the top level.
+		"/tree%2Fa": http.StatusForbidden,
+	} {
+		if resp, _ := exchange(t, addr, post(target, "", "<bandit>")); resp.StatusCode != want {
+			t.Errorf("status for %s = %d, want %d", target, resp.StatusCode, want)
+		}
+	}
+}
+
 func TestLogNamesRulesWithoutContent(t *testing.T) {
 	var log strings.Builder
 	addr := serve(t, newConfiguredProxy(t, "http://127.0.0.1", testConfig, Block, &log))

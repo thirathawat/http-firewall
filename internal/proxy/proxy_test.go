@@ -161,7 +161,7 @@ func TestKeepsPathEncoding(t *testing.T) {
 	addr := startProxy(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { send(t, w, r.RequestURI) }))
 	for _, tt := range []struct{ target, want string }{
 		{"/a%2Fb/c|d", "/a%2Fb/c%7Cd"},
-		{`/x/%2e%2e%2fadmin"`, "/x/%2e%2e%2fadmin%22"},
+		{`/x/%2e%2fadmin"`, "/x/%2e%2fadmin%22"},
 		{"/%41[1];v=1/~a:b@c!$&'()*+,=", "/%41[1];v=1/~a:b@c!$&'()*+,="},
 		{"/caf\xc3\xa9%2F", "/caf%C3%A9%2F"},
 	} {

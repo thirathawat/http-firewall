@@ -1,4 +1,4 @@
-// Package policy decides which requests are attacks, based on rules from a config file.
+// Package policy decides which requests are attacks, based on built-in rules and those from a config file.
 package policy
 
 import (
@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"golang.org/x/text/unicode/norm"
@@ -24,17 +26,30 @@ type Policy struct {
 	threshold    int
 	maxBodyBytes int64
 	rules        []rule
+	exceptions   []exception
 }
 
 type rule struct {
-	id      string
-	pattern *regexp.Regexp
-	score   int
+	id    string
+	score int
+	// patterns are for texts from normalize. At least one of them must match. The patterns of a
+	// built-in rule are for the same texts in lower case.
+	patterns  []*regexp.Regexp
+	isBuiltIn bool
+}
+
+func (r rule) matches(normalized, lowerCase string) bool {
+	text := normalized
+	if r.isBuiltIn {
+		text = lowerCase
+	}
+	return slices.ContainsFunc(r.patterns, func(p *regexp.Regexp) bool { return p.MatchString(text) })
 }
 
 // Verdict is the result of the rules for one request.
 type Verdict struct {
-	// RuleIDs has the rules that match, in the order of the config.
+	// RuleIDs has the rules that match: the built-in ones, and then the others in the order
+	// of the config.
 	RuleIDs []string
 	// Score is the sum of the scores of these rules.
 	Score int
@@ -44,9 +59,11 @@ type Verdict struct {
 
 // config is the content of a config file.
 type config struct {
-	Threshold    int          `json:"threshold"`
-	MaxBodyBytes int64        `json:"max_body_bytes"`
-	Rules        []ruleConfig `json:"rules"`
+	Threshold    int   `json:"threshold"`
+	MaxBodyBytes int64 `json:"max_body_bytes"`
+	// Rules are added to the built-in ones.
+	Rules      []ruleConfig      `json:"rules"`
+	Exceptions []exceptionConfig `json:"exceptions"`
 }
 
 type ruleConfig struct {
@@ -71,6 +88,11 @@ func Parse(data []byte) (*Policy, error) {
 	p := &Policy{threshold: cfg.Threshold, maxBodyBytes: cfg.MaxBodyBytes}
 	seen := make(map[string]bool)
 	unusedScore := math.MaxInt // What the sum of all scores can still grow by.
+	for _, builtIn := range builtInRules {
+		seen[builtIn.id] = true
+		unusedScore -= builtIn.score
+		p.rules = append(p.rules, builtIn.compile())
+	}
 	for i, ruleCfg := range cfg.Rules {
 		r, err := newRule(ruleCfg)
 		if err != nil {
@@ -86,24 +108,33 @@ func Parse(data []byte) (*Policy, error) {
 		seen[r.id] = true
 		p.rules = append(p.rules, r)
 	}
+	for i, exceptionCfg := range cfg.Exceptions {
+		e, err := newException(exceptionCfg, p.rules)
+		if err != nil {
+			return nil, fmt.Errorf("exception %d (%q): %w", i+1, exceptionCfg.Path, err)
+		}
+		p.exceptions = append(p.exceptions, e)
+	}
 	return p, nil
 }
 
 // MaxBodyBytes returns the size of the largest request body that the firewall accepts.
 func (p *Policy) MaxBodyBytes() int64 { return p.maxBodyBytes }
 
-// Evaluate returns the verdict on a request that contains texts.
-func (p *Policy) Evaluate(texts []string) Verdict {
-	matches := make([]bool, len(p.rules))
+// Evaluate returns the verdict on a request for target that contains texts.
+func (p *Policy) Evaluate(target *url.URL, texts []string) Verdict {
+	rules := slices.DeleteFunc(slices.Clone(p.rules), func(r rule) bool { return p.isExcepted(r.id, target) })
+	matches := make([]bool, len(rules))
 	for _, text := range texts {
 		// Only one normalized text is in memory at a time, because it can be much longer.
 		normalized := normalize(text)
-		for i, r := range p.rules {
-			matches[i] = matches[i] || r.pattern.MatchString(normalized)
+		lowerCase := lowerASCII(normalized)
+		for i, r := range rules {
+			matches[i] = matches[i] || r.matches(normalized, lowerCase)
 		}
 	}
 	var verdict Verdict
-	for i, r := range p.rules {
+	for i, r := range rules {
 		if matches[i] {
 			verdict.RuleIDs = append(verdict.RuleIDs, r.id)
 			verdict.Score += r.score
@@ -111,6 +142,12 @@ func (p *Policy) Evaluate(texts []string) Verdict {
 	}
 	verdict.IsAttack = verdict.Score >= p.threshold
 	return verdict
+}
+
+func (p *Policy) isExcepted(ruleID string, target *url.URL) bool {
+	return slices.ContainsFunc(p.exceptions, func(e exception) bool {
+		return e.appliesTo(target) && slices.Contains(e.ruleIDs, ruleID)
+	})
 }
 
 func newRule(cfg ruleConfig) (rule, error) {
@@ -124,7 +161,7 @@ func newRule(cfg ruleConfig) (rule, error) {
 	if err != nil {
 		return rule{}, err
 	}
-	return rule{id: cfg.ID, pattern: pattern, score: cfg.Score}, nil
+	return rule{id: cfg.ID, score: cfg.Score, patterns: []*regexp.Regexp{pattern}}, nil
 }
 
 // compilePattern returns a pattern for texts from [normalize]. It ignores case, and its
@@ -152,4 +189,15 @@ func normalize(text string) string {
 		parts[i] = norm.NFKD.String(part)
 	}
 	return strings.Join(parts, longLigature)
+}
+
+// lowerASCII is faster than [strings.ToLower], and keeps bytes that aren't valid UTF-8.
+func lowerASCII(text string) string {
+	lower := []byte(text)
+	for i, b := range lower {
+		if 'A' <= b && b <= 'Z' {
+			lower[i] = b - 'A' + 'a'
+		}
+	}
+	return string(lower)
 }

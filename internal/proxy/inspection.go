@@ -56,7 +56,7 @@ func (p *Proxy) inspectRequest(r *http.Request) ([]violation, error) {
 			violations = append(violations, tooLarge)
 		}
 	}
-	if verdict := p.policy.Evaluate(inspect.Texts(r, body)); verdict.IsAttack {
+	if verdict := p.policy.Evaluate(r.URL, inspect.Texts(r, body)); verdict.IsAttack {
 		violations = append(violations, violation{status: http.StatusForbidden, reason: "attack", verdict: verdict})
 	}
 	return violations, nil
