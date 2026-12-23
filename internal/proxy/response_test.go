@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +92,18 @@ func TestFindsLeaksInTextFormats(t *testing.T) {
 		resp, _ := exchange(t, serve(t, newConfiguredProxy(t, origin, responseConfig, Block, io.Discard)), getRequest)
 		if resp.StatusCode != http.StatusBadGateway {
 			t.Errorf("status for application/%s = %d, want 502", format, resp.StatusCode)
+		}
+	}
+}
+
+func TestReadmeListsTextFormats(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range textFormats {
+		if !strings.Contains(string(readme), "`"+format+"`") {
+			t.Errorf("README.md doesn't have the format %s", format)
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -273,6 +274,18 @@ func TestBuiltInRulesAllowOrdinaryRequests(t *testing.T) {
 				t.Errorf("verdict = %+v, want no matching rules", got)
 			}
 		})
+	}
+}
+
+func TestReadmeListsBuiltInRules(t *testing.T) {
+	readme, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range builtInRules {
+		if !strings.Contains(string(readme), "`"+r.id+"`") {
+			t.Errorf("README.md doesn't have the rule %s", r.id)
+		}
 	}
 }
 

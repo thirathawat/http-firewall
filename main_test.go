@@ -347,6 +347,12 @@ func TestAppliesConfig(t *testing.T) {
 	}
 }
 
+func TestExampleConfigIsValid(t *testing.T) {
+	if _, err := loadPolicy("examples/config.json"); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestStopsOnInvalidConfig(t *testing.T) {
 	for _, tt := range []struct{ name, path, wantError string }{
 		{"mistyped field", writeConfig(t, `{"treshold": 5}`), "treshold"},

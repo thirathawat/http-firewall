@@ -1,0 +1,26 @@
+{
+  "threshold": 5,
+  "max_body_bytes": 1048576,
+  "rules": [
+    {"id": "cloud-metadata", "pattern": "169\\.254\\.169\\.254", "score": 5}
+  ],
+  "exceptions": [
+    {"path": "/articles", "rules": ["xss-active-element"]},
+    {"path": "/articles/", "rules": ["xss-active-element"]}
+  ],
+  "endpoints": [
+    {
+      "id": "signup-role",
+      "method": "POST",
+      "path": "/api/users",
+      "field": "role",
+      "allowed_values": ["guest", "member"]
+    }
+  ],
+  "response": {
+    "max_bytes": 1048576,
+    "patterns": [
+      {"id": "private-key", "pattern": "-----BEGIN [A-Z ]*PRIVATE KEY-----"}
+    ]
+  }
+}
