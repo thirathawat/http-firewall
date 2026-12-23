@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -26,8 +25,6 @@ type violation struct {
 	endpointIDs []string
 }
 
-// logAttributes describes the violation without the query, header fields, or body of r,
-// which can contain secrets.
 func (v violation) logAttributes(r *http.Request) []any {
 	attributes := []any{"status", v.status, "reason", v.reason}
 	if len(v.verdict.RuleIDs) > 0 {
@@ -36,7 +33,13 @@ func (v violation) logAttributes(r *http.Request) []any {
 	if len(v.endpointIDs) > 0 {
 		attributes = append(attributes, "endpoints", strings.Join(v.endpointIDs, ","))
 	}
-	return append(attributes, "client", r.RemoteAddr, "method", r.Method, "path", r.URL.Path)
+	return append(attributes, requestAttributes(r)...)
+}
+
+// requestAttributes describes r in the log without its query, header fields, or body, which
+// can contain secrets.
+func requestAttributes(r *http.Request) []any {
+	return []any{"client", r.RemoteAddr, "method", r.Method, "path", r.URL.Path}
 }
 
 // inspectRequest returns the violations of the policy in r. Afterward, the body of r can
@@ -54,7 +57,7 @@ func (p *Proxy) inspectRequest(r *http.Request) ([]violation, error) {
 		violations = append(violations, tooLarge)
 	default:
 		var err error
-		if body, err = peekBody(r, limit+1); err != nil {
+		if body, r.Body, err = peek(r.Body, limit+1); err != nil {
 			return nil, err
 		}
 		if int64(len(body)) > limit {
@@ -82,20 +85,6 @@ func isCompressed(header http.Header) bool {
 		}
 	}
 	return false
-}
-
-// peekBody returns up to size bytes from the start of the body of r, and leaves r with
-// the whole body.
-func peekBody(r *http.Request, size int64) ([]byte, error) {
-	start, err := io.ReadAll(io.LimitReader(r.Body, size))
-	if err != nil {
-		return nil, err
-	}
-	r.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(start), r.Body), r.Body}
-	return start, nil
 }
 
 // describeBodyError returns the violation for an error that matches [errReadBody].

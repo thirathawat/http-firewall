@@ -1,4 +1,5 @@
-// Package inspect collects the texts of a request that can carry an attack.
+// Package inspect collects the texts of a request that can carry an attack, and decodes
+// them, or the text of a response, in the ways that a receiver might.
 package inspect
 
 import (

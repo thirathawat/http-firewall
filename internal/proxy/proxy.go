@@ -1,5 +1,5 @@
 // Package proxy forwards HTTP requests to the application that the firewall protects, and
-// refuses those that its policy doesn't allow.
+// withholds requests and responses that its policy doesn't allow.
 package proxy
 
 import (
@@ -34,13 +34,13 @@ const (
 // errConnect means that the origin can't be reached, so it didn't get the request.
 var errConnect = errors.New("connect to origin")
 
-// Mode decides what happens to a request that the policy doesn't allow.
+// Mode decides what happens to a request or response that the policy doesn't allow.
 type Mode int
 
 const (
-	// Block refuses the request.
+	// Block refuses the request, or withholds the response.
 	Block Mode = iota
-	// LogOnly forwards the request, and logs that [Block] would refuse it.
+	// LogOnly forwards it, and logs that [Block] wouldn't.
 	LogOnly
 )
 
@@ -75,10 +75,16 @@ func New(origin *url.URL, rules *policy.Policy, mode Mode, logger *slog.Logger) 
 		bodyIdleTimeout: bodyIdleTimeout,
 	}
 	p.forwarder = &httputil.ReverseProxy{
-		Rewrite:      func(r *httputil.ProxyRequest) { rewrite(r, origin) },
-		Transport:    p.transport,
-		ErrorHandler: p.handleForwardError,
-		ErrorLog:     log.New(copyErrorLog{logger}, "", 0),
+		Rewrite: func(r *httputil.ProxyRequest) {
+			rewrite(r, origin)
+			if rules.InspectsResponses() {
+				r.Out.Header.Del("Accept-Encoding")
+			}
+		},
+		Transport:      p.transport,
+		ModifyResponse: p.checkResponse,
+		ErrorHandler:   p.handleForwardError,
+		ErrorLog:       log.New(copyErrorLog{logger}, "", 0),
 	}
 	return p
 }
@@ -155,6 +161,11 @@ func (p *Proxy) handleForwardError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	requestID := rand.Text()
+	if violation, ok := errors.AsType[*responseViolation](err); ok {
+		p.logger.With("request_id", requestID).Warn("block response", violation.logAttributes(r)...)
+		writeError(w, http.StatusBadGateway, requestID)
+		return
+	}
 	status, reason := describeForwardError(err)
 	p.logger.Error("forward request", "request_id", requestID, "method", r.Method, "path", r.URL.Path, "error", reason)
 	writeError(w, status, requestID)

@@ -117,6 +117,10 @@ func TestParseRefusesInvalidConfig(t *testing.T) {
 		"endpoint with null as a value":       `{"endpoints": [{"id": "a", "method": "POST", "path": "/a", "field": "b", "allowed_values": [null]}]}`,
 		"endpoint without a field":            `{"endpoints": [{"id": "a", "method": "POST", "path": "/a", "allowed_values": ["c"]}]}`,
 		"endpoint without values":             `{"endpoints": [{"id": "a", "method": "POST", "path": "/a", "field": "b"}]}`,
+		"response limit of zero":              `{"response": {"max_bytes": 0}}`,
+		"response limit over 1 GiB":           `{"response": {"max_bytes": 1073741825}}`,
+		"response pattern without an ID":      `{"response": {"patterns": [{"pattern": "a"}]}}`,
+		"response pattern without a pattern":  `{"response": {"patterns": [{"id": "a"}]}}`,
 		"repeated ID":                         `{"rules": [` + valid + `, ` + valid + `]}`,
 	} {
 		if _, err := Parse([]byte(config)); err == nil {
@@ -191,5 +195,24 @@ func TestNormalizeLimitsGrowth(t *testing.T) {
 		if text := string(r); len(normalize(text)) > highestGrowth*len(text) {
 			t.Errorf("normalize(%q) has %d bytes, want at most %d", text, len(normalize(text)), highestGrowth*len(text))
 		}
+	}
+}
+
+func TestFindLeaks(t *testing.T) {
+	p := parse(t, `{"response": {"patterns": [
+		{"id": "card", "pattern": "4111 1111"}, {"id": "key", "pattern": "private key"}, {"id": "other", "pattern": "other"}
+	]}}`)
+	if got, want := p.FindLeaks([]string{"a PRIVATE KEY", "and 4111 1111"}), []string{"card", "key"}; !slices.Equal(got, want) {
+		t.Errorf("FindLeaks = %q, want %q", got, want)
+	}
+}
+
+func TestResponseDefaults(t *testing.T) {
+	if p := parse(t, `{}`); p.InspectsResponses() {
+		t.Error("InspectsResponses() = true without patterns, want false")
+	}
+	p := parse(t, `{"response": {"patterns": [{"id": "a", "pattern": "a"}]}}`)
+	if got := p.MaxResponseBytes(); !p.InspectsResponses() || got != 1<<20 {
+		t.Errorf("with a pattern: InspectsResponses() = %t, MaxResponseBytes() = %d, want true, 1 MiB", p.InspectsResponses(), got)
 	}
 }

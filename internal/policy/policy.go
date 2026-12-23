@@ -1,4 +1,5 @@
-// Package policy decides which requests are attacks, based on built-in rules and those from a config file.
+// Package policy decides which requests and responses the firewall blocks, based on built-in
+// rules and a config file.
 package policy
 
 import (
@@ -28,6 +29,7 @@ type Policy struct {
 	rules        []rule
 	exceptions   []exception
 	endpoints    []endpoint
+	response     responsePolicy
 }
 
 type rule struct {
@@ -66,6 +68,7 @@ type config struct {
 	Rules      []ruleConfig      `json:"rules"`
 	Exceptions []exceptionConfig `json:"exceptions"`
 	Endpoints  []endpointConfig  `json:"endpoints"`
+	Response   responseConfig    `json:"response"`
 }
 
 type ruleConfig struct {
@@ -77,7 +80,11 @@ type ruleConfig struct {
 // Parse reads a config in JSON format. It refuses unknown and repeated fields, because a
 // mistyped name would otherwise turn off protection without notice.
 func Parse(data []byte) (*Policy, error) {
-	cfg := config{Threshold: defaultThreshold, MaxBodyBytes: defaultMaxBodyBytes}
+	cfg := config{
+		Threshold:    defaultThreshold,
+		MaxBodyBytes: defaultMaxBodyBytes,
+		Response:     responseConfig{MaxBytes: defaultMaxResponseBytes},
+	}
 	if err := json.Unmarshal(data, &cfg, json.RejectUnknownMembers(true)); err != nil {
 		return nil, err
 	}
@@ -124,6 +131,11 @@ func Parse(data []byte) (*Policy, error) {
 		}
 		p.endpoints = append(p.endpoints, e)
 	}
+	response, err := newResponsePolicy(cfg.Response)
+	if err != nil {
+		return nil, fmt.Errorf("response: %w", err)
+	}
+	p.response = response
 	return p, nil
 }
 

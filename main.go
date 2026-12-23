@@ -1,4 +1,5 @@
-// Command http-firewall protects a web application from attacks in HTTP requests.
+// Command http-firewall protects a web application from attacks in HTTP requests, and
+// withholds responses that would leak data.
 package main
 
 import (
