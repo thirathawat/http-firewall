@@ -107,7 +107,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		forwarded.Header.Del("Upgrade")
 	}
 	if r.ContentLength != 0 {
-		forwarded.Body = &timedBody{ReadCloser: r.Body, conn: http.NewResponseController(w), idleTimeout: p.bodyIdleTimeout}
+		forwarded.Body = &timedBody{
+			ReadCloser:  r.Body,
+			conn:        http.NewResponseController(w),
+			idleTimeout: p.bodyIdleTimeout,
+		}
 	}
 
 	violations, err := p.inspectRequest(forwarded)
