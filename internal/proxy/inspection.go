@@ -68,7 +68,11 @@ func (p *Proxy) inspectRequest(r *http.Request) ([]violation, error) {
 		violations = append(violations, violation{status: http.StatusForbidden, reason: "attack", verdict: verdict})
 	}
 	if ids := p.policy.ViolatedEndpoints(r, body); len(ids) > 0 {
-		violations = append(violations, violation{status: http.StatusForbidden, reason: "value not allowed", endpointIDs: ids})
+		violations = append(violations, violation{
+			status:      http.StatusForbidden,
+			reason:      "value not allowed",
+			endpointIDs: ids,
+		})
 	}
 	return violations, nil
 }
